@@ -1,0 +1,108 @@
+name: Public Android client preview (no production release)
+
+on:
+  push:
+    branches:
+      - 'test/android-client-recovery-*'
+    paths:
+      - 'android-client/**'
+      - '.github/workflows/android-client-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-android-client-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Guard public-only client source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e android-client/app/google-services.json
+          python3 - <<'PY'
+          import pathlib,re
+          root=pathlib.Path('android-client')
+          required=[
+            'app/src/main/java/ru/svoitaxi/client/MainActivity.kt',
+            'app/src/main/java/ru/svoitaxi/client/WebViewRecovery.kt',
+            'app/src/test/java/ru/svoitaxi/client/WebViewRecoveryTest.kt',
+            'app/build.gradle.kts'
+          ]
+          for rel in required:
+              assert (root/rel).is_file(),rel
+          patterns=[
+              re.compile(r'AIza[0-9A-Za-z_-]{30,}'),
+              re.compile(r'-----BEGIN [^-]+PRIVATE KEY-----'),
+              re.compile(r'gh[pousr]_[A-Za-z0-9_]{20,}'),
+              re.compile(r'sk_live_[A-Za-z0-9]+'),
+          ]
+          for file in root.rglob('*'):
+              if not file.is_file(): continue
+              text=file.read_text(encoding='utf-8')
+              if any(p.search(text) for p in patterns):
+                  raise SystemExit('REFUSED_POTENTIAL_CREDENTIAL: '+str(file))
+          print('PUBLIC_PREVIEW_SOURCE_GATE_PASSED')
+          PY
+          grep -F 'applicationIdSuffix = ".preview"' android-client/app/build.gradle.kts
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+      - name: Install Android 36 SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Generate dummy Firebase config (not production)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,pathlib
+          target=pathlib.Path('android-client/app/google-services.json')
+          cfg={
+              'project_info':{'project_number':'123456789012','project_id':'svoi-public-preview-dummy','storage_bucket':'svoi-public-preview-dummy.appspot.com'},
+              'client':[{'client_info':{'mobilesdk_app_id':'1:123456789012:android:aaaaaaaaaaaaaaaaaaaaaaaa',
+                        'android_client_info':{'package_name':'ru.svoitaxi.client.preview'}},
+                        'oauth_client':[],
+                        'api_key':[{'current_key':'AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'}],
+                        'services':{'appinvite_service':{'other_platform_oauth_client':[]}}}],
+              'configuration_version':'1'
+          }
+          target.write_text(json.dumps(cfg),encoding='utf-8')
+          print('DUMMY_FIREBASE_CONFIG_GENERATED; FCM NOT VALID FOR THIS PREVIEW')
+          PY
+
+      - name: Run unit tests and assemble isolated debug APK
+        working-directory: android-client
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --max-workers=2 --no-parallel
+
+      - name: Verify the preview APK identity and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=android-client/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -F "package: name='ru.svoitaxi.client.preview'"
+          sha256sum "$APK"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: svoi-client-preview-debug-1.1.2
+          path: android-client/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
