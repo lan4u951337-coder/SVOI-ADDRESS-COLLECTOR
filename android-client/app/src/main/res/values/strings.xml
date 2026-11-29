@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Свои Такси</string>
+    <string name="connection_error">Нет соединения. Проверьте интернет и попробуйте снова.</string>
+    <string name="retry">Повторить</string>
+</resources>
