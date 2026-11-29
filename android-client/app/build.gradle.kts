@@ -39,6 +39,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Public test package must coexist with the installed official client.
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+        }
         release {
             isMinifyEnabled = false
             if (releaseSigningConfigured) {
